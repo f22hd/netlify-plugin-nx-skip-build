@@ -1,5 +1,7 @@
 const { execFileSync } = require('child_process')
 const { existsSync } = require('fs')
+const http = require('http')
+const https = require('https')
 const { basename, join } = require('path')
 
 const BUILD = 'build'
@@ -46,8 +48,13 @@ function decideFromChangedFiles(files, options) {
   const appsDir = withSlash(options.appsDir || 'apps')
   const ignorePaths = options.ignorePaths || []
 
+  // A new commit with no changed files means the base is not the commit the
+  // site last deployed (see sameContent), so there is nothing to trust.
   if (files.length === 0) {
-    return { decision: SKIP, reason: 'no files changed' }
+    return {
+      decision: BUILD,
+      reason: 'no file differs from the base commit, so it cannot be trusted',
+    }
   }
   const relevant = files.find((file) => {
     if (file.startsWith(projectRoot)) return true
@@ -124,6 +131,73 @@ function runNx(args, cwd) {
     .filter(Boolean)
 }
 
+// True when two commits hold exactly the same files. A new commit whose base
+// has the same content cannot be "unaffected": the base is not what the site
+// last deployed. Netlify does this when the build cache is gone: it sets
+// CACHED_COMMIT_REF to the second parent of a merge commit (the merged
+// branch's tip), whose tree is identical to the merge.
+function sameContent(base, head, cwd) {
+  const tree = (ref) =>
+    execFileSync('git', ['rev-parse', `${ref}^{tree}`], {
+      cwd,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    }).trim()
+  return tree(base) === tree(head)
+}
+
+function getJson(url, token, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const client = url.startsWith('http://') ? http : https
+    const request = client.get(
+      url,
+      { headers: { Authorization: `Bearer ${token}` }, timeout: timeoutMs },
+      (response) => {
+        let body = ''
+        response.setEncoding('utf8')
+        response.on('data', (chunk) => (body += chunk))
+        response.on('end', () => {
+          if (response.statusCode !== 200) {
+            reject(new Error(`HTTP ${response.statusCode}`))
+            return
+          }
+          try {
+            resolve(JSON.parse(body))
+          } catch (error) {
+            reject(error)
+          }
+        })
+      },
+    )
+    request.on('timeout', () => request.destroy(new Error('timed out')))
+    request.on('error', reject)
+  })
+}
+
+// The commit of the deploy the site is serving now. On a production build it
+// is the right base: CACHED_COMMIT_REF only tracks the last build that saved a
+// cache, and a cancelled build saves none, so after a few skipped builds it
+// stops pointing at what is live. Resolves null when it cannot be read; the
+// caller then falls back to CACHED_COMMIT_REF.
+async function publishedCommit(env, constants, timeoutMs = 10000) {
+  const siteId = constants.SITE_ID || env.SITE_ID
+  const token = constants.NETLIFY_API_TOKEN
+  if (env.CONTEXT !== 'production' || !siteId || !token) return null
+  const host = constants.NETLIFY_API_HOST || 'api.netlify.com'
+  const origin = /^https?:\/\//.test(host) ? host : `https://${host}`
+  try {
+    const site = await getJson(
+      `${origin}/api/v1/sites/${siteId}`,
+      token,
+      timeoutMs,
+    )
+    const deploy = site && site.published_deploy
+    return (deploy && deploy.commit_ref) || null
+  } catch (error) {
+    return null
+  }
+}
+
 function nxProjects(cwd) {
   return runNx(['show', 'projects'], cwd)
 }
@@ -144,6 +218,8 @@ module.exports = {
   changedFiles,
   resolveProjectName,
   decideFromNx,
+  sameContent,
+  publishedCommit,
   nxProjects,
   nxAffectedProjects,
 }

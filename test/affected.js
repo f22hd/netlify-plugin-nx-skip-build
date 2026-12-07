@@ -1,5 +1,6 @@
 const { execFileSync, spawnSync } = require('child_process')
-const { mkdirSync, mkdtempSync, writeFileSync } = require('fs')
+const { mkdirSync, mkdtempSync, readFileSync, writeFileSync } = require('fs')
+const http = require('http')
 const { tmpdir } = require('os')
 const { dirname, join } = require('path')
 
@@ -12,6 +13,8 @@ const {
   decideFromChangedFiles,
   resolveProjectName,
   decideFromNx,
+  sameContent,
+  publishedCommit,
 } = require('../src/affected')
 const { run } = require('../bin/ignore')
 const plugin = require('../src')
@@ -189,16 +192,16 @@ test('ignore command exits 0 to skip and 1 to build', (t) => {
   t.is(exec('blog'), 1)
 })
 
-function runPlugin(cwd, env) {
+async function runPlugin(cwd, env, constants = {}) {
   const saved = { ...process.env }
   const savedCwd = process.cwd()
   Object.assign(process.env, env)
   process.chdir(cwd)
   let cancelled = false
   try {
-    plugin.onPreBuild({
+    await plugin.onPreBuild({
       utils: { build: { cancelBuild: () => (cancelled = true) } },
-      constants: { PUBLISH_DIR: 'dist/apps/shop' },
+      constants: { PUBLISH_DIR: 'dist/apps/shop', ...constants },
     })
   } finally {
     process.chdir(savedCwd)
@@ -207,37 +210,172 @@ function runPlugin(cwd, env) {
   return cancelled
 }
 
-test('plugin cancels only projects nx does not report as affected', (t) => {
-  const cwd = workspace()
-  const first = commit(cwd, 'apps/shop/src/main.ts')
-  const other = commit(cwd, 'apps/blog/src/main.ts')
+// A fake nx: `nx show projects` lists every project; with --affected only blog
+// and shop-admin. It records the --base it was given in nx-base.txt.
+function fakeNx(cwd) {
   const nx = join(cwd, 'node_modules', '.bin', 'nx')
   mkdirSync(dirname(nx), { recursive: true })
-  // `nx show projects` lists every project; with --affected only blog and
-  // shop-admin.
   writeFileSync(
     nx,
-    '#!/bin/sh\nif [ "$3" = "--affected" ]; then printf "blog\\nshop-admin\\n"; else printf "shop\\nblog\\nshop-admin\\n"; fi\n',
+    '#!/bin/sh\nif [ "$3" = "--affected" ]; then echo "$4" > nx-base.txt; printf "blog\\nshop-admin\\n"; else printf "shop\\nblog\\nshop-admin\\n"; fi\n',
     { mode: 0o755 },
   )
-  const range = { CACHED_COMMIT_REF: first, COMMIT_REF: other }
+}
 
-  t.true(runPlugin(cwd, { ...range, PROJECT_NAME: 'shop' }))
-  // No PROJECT_NAME: the publish dir dist/apps/shop names the project.
-  t.true(runPlugin(cwd, range))
-  t.false(runPlugin(cwd, { ...range, PROJECT_NAME: 'blog' }))
-  t.false(runPlugin(cwd, { ...range, PROJECT_NAME: 'unknown' }))
+test.serial(
+  'plugin cancels only projects nx does not report as affected',
+  async (t) => {
+    const cwd = workspace()
+    const first = commit(cwd, 'apps/shop/src/main.ts')
+    const other = commit(cwd, 'apps/blog/src/main.ts')
+    fakeNx(cwd)
+    const range = { CACHED_COMMIT_REF: first, COMMIT_REF: other }
+
+    t.true(await runPlugin(cwd, { ...range, PROJECT_NAME: 'shop' }))
+    // No PROJECT_NAME: the publish dir dist/apps/shop names the project.
+    t.true(await runPlugin(cwd, range))
+    t.false(await runPlugin(cwd, { ...range, PROJECT_NAME: 'blog' }))
+    t.false(await runPlugin(cwd, { ...range, PROJECT_NAME: 'unknown' }))
+  },
+)
+
+// What Netlify does once the build cache is gone: CACHED_COMMIT_REF is the
+// merged branch's tip, so nx sees no change and every site used to cancel.
+function mergeWorkspace() {
+  const cwd = workspace()
+  commit(cwd, 'apps/shop/src/main.ts')
+  git(cwd, 'checkout', '-qb', 'staging')
+  commit(cwd, 'apps/shop/src/feature.ts')
+  git(cwd, 'checkout', '-q', '-')
+  commit(cwd, 'README.md')
+  git(cwd, 'checkout', '-q', 'staging')
+  git(cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', 'merge', '-q', '-')
+  git(cwd, 'checkout', '-q', '-')
+  git(
+    cwd,
+    '-c',
+    'user.name=t',
+    '-c',
+    'user.email=t@t',
+    'merge',
+    '-q',
+    '--no-ff',
+    '-m',
+    'release',
+    'staging',
+  )
+  const tip = git(cwd, 'rev-parse', 'staging')
+  return { cwd, tip, merge: git(cwd, 'rev-parse', 'HEAD') }
+}
+
+test('sameContent spots a base with the same files as the head', (t) => {
+  const { cwd, tip, merge } = mergeWorkspace()
+  t.true(sameContent(tip, merge, cwd))
+  t.false(sameContent(git(cwd, 'rev-parse', `${merge}^1`), merge, cwd))
 })
 
-test('plugin builds instead of cancelling when nx cannot run', (t) => {
-  const cwd = workspace()
-  const first = commit(cwd, 'apps/shop/src/main.ts')
-  const other = commit(cwd, 'apps/blog/src/main.ts')
-  t.false(
-    runPlugin(cwd, {
-      PROJECT_NAME: 'shop',
-      CACHED_COMMIT_REF: first,
-      COMMIT_REF: other,
-    }),
+test.serial(
+  'plugin builds when the base has the same files as the head',
+  async (t) => {
+    const { cwd, tip, merge } = mergeWorkspace()
+    fakeNx(cwd)
+    t.false(
+      await runPlugin(cwd, {
+        PROJECT_NAME: 'shop',
+        CACHED_COMMIT_REF: tip,
+        COMMIT_REF: merge,
+      }),
+    )
+  },
+)
+
+test('ignore command builds when no file changed between base and head', (t) => {
+  const { cwd, tip, merge } = mergeWorkspace()
+  t.is(
+    run(
+      { PROJECT_NAME: 'shop', CACHED_COMMIT_REF: tip, COMMIT_REF: merge },
+      cwd,
+    ).decision,
+    BUILD,
   )
 })
+
+async function siteApi(t, status, body) {
+  const server = http.createServer((request, response) => {
+    t.is(request.headers.authorization, 'Bearer token')
+    t.is(request.url, '/api/v1/sites/site')
+    response.writeHead(status)
+    response.end(JSON.stringify(body))
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  t.teardown(() => server.close())
+  return {
+    SITE_ID: 'site',
+    NETLIFY_API_TOKEN: 'token',
+    NETLIFY_API_HOST: `http://127.0.0.1:${server.address().port}`,
+  }
+}
+
+test('publishedCommit reads the live deploy on production builds only', async (t) => {
+  const constants = await siteApi(t, 200, {
+    published_deploy: { commit_ref: 'abc' },
+  })
+  t.is(await publishedCommit({ CONTEXT: 'production' }, constants), 'abc')
+  t.is(await publishedCommit({ CONTEXT: 'deploy-preview' }, constants), null)
+  t.is(
+    await publishedCommit(
+      { CONTEXT: 'production' },
+      { ...constants, NETLIFY_API_TOKEN: undefined },
+    ),
+    null,
+  )
+})
+
+test('publishedCommit falls back to null when the API fails', async (t) => {
+  const constants = await siteApi(t, 500, {})
+  t.is(await publishedCommit({ CONTEXT: 'production' }, constants), null)
+})
+
+test.serial(
+  'plugin compares against the published deploy on production builds',
+  async (t) => {
+    const cwd = workspace()
+    const live = commit(cwd, 'apps/shop/src/main.ts')
+    commit(cwd, 'apps/blog/src/main.ts')
+    const head = commit(cwd, 'apps/blog/src/other.ts')
+    fakeNx(cwd)
+    const constants = await siteApi(t, 200, {
+      published_deploy: { commit_ref: live },
+    })
+    await runPlugin(
+      cwd,
+      {
+        PROJECT_NAME: 'shop',
+        CONTEXT: 'production',
+        CACHED_COMMIT_REF: 'stale',
+        COMMIT_REF: head,
+      },
+      constants,
+    )
+    t.is(
+      readFileSync(join(cwd, 'nx-base.txt'), 'utf8').trim(),
+      `--base=${live}`,
+    )
+  },
+)
+
+test.serial(
+  'plugin builds instead of cancelling when nx cannot run',
+  async (t) => {
+    const cwd = workspace()
+    const first = commit(cwd, 'apps/shop/src/main.ts')
+    const other = commit(cwd, 'apps/blog/src/main.ts')
+    t.false(
+      await runPlugin(cwd, {
+        PROJECT_NAME: 'shop',
+        CACHED_COMMIT_REF: first,
+        COMMIT_REF: other,
+      }),
+    )
+  },
+)

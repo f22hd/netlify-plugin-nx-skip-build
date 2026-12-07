@@ -37,17 +37,31 @@ the log tells you to set `PROJECT_NAME`. It is never cancelled on a guess.
 ### How does it work?
 
 In `onPreBuild` the plugin runs
-`nx show projects --affected --base=$CACHED_COMMIT_REF --head=$COMMIT_REF` and
-cancels the build when the project is not in the list. Every step logs what it
-decided.
+`nx show projects --affected --base=<base> --head=$COMMIT_REF` and cancels the
+build when the project is not in the list. Every step logs what it decided.
 
-It fails open: if a commit is missing or `git`/`nx` errors, the site builds. A
-skipped deploy that should have shipped is worse than an unneeded build.
+The base is the commit the site is serving now:
 
-It compares against `$CACHED_COMMIT_REF`, the last commit Netlify built for the
-site. If a build fails and an unrelated commit is pushed before you fix it, that
-push can skip the site. Retry the failed deploy, or set
-`NX_FORCE_DEPLOYMENT=true` for one build.
+- **Production builds** read the published deploy's commit from the Netlify API
+  (with the `NETLIFY_API_TOKEN` Netlify gives build plugins).
+- **Deploy previews, branch deploys**, or when that lookup fails:
+  `$CACHED_COMMIT_REF`.
+
+`$CACHED_COMMIT_REF` alone is not safe on production. It is the commit of the
+last build that saved a build cache, and a cancelled build saves none. Once a
+site has skipped long enough for its cache to expire, Netlify sets it to the
+second parent of a merge commit: the merged branch's tip, which has the same
+files as the merge. nx then reports nothing affected, and the site would cancel
+every release from then on.
+
+It fails open:
+
+- If a commit is missing or `git`/`nx` errors, the site builds.
+- If the base has exactly the same files as the new commit, the site builds: a
+  new commit with no changes means the base is wrong, not that nothing changed.
+
+A skipped deploy that should have shipped is worse than an unneeded build. Set
+`NX_FORCE_DEPLOYMENT=true` to force one build.
 
 ### Optional: skip even earlier with the `ignore` command
 
