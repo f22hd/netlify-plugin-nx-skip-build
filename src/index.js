@@ -3,18 +3,32 @@ const {
   getDeployRange,
   resolveProjectName,
   decideFromNx,
+  sameContent,
+  publishedCommit,
   nxProjects,
   nxAffectedProjects,
 } = require('./affected')
 
 module.exports = {
-  onPreBuild: ({ utils, constants }) => {
+  onPreBuild: async ({ utils, constants }) => {
     const { name: projectName, source } = resolveProjectName(
       process.env,
       constants,
     )
     console.log(`nx-skip-build: project ${projectName} (from ${source})`)
-    const range = getDeployRange(process.env)
+
+    // On production builds compare against the deploy the site serves now;
+    // elsewhere, or when the API cannot be read, against CACHED_COMMIT_REF.
+    const published = await publishedCommit(process.env, constants)
+    const env = published
+      ? Object.assign({}, process.env, { CACHED_COMMIT_REF: published })
+      : process.env
+    console.log(
+      `nx-skip-build: base is ${
+        published ? 'the published deploy' : 'CACHED_COMMIT_REF'
+      } (${env.CACHED_COMMIT_REF || 'none'})`,
+    )
+    const range = getDeployRange(env)
     if (range.decision) {
       console.log(`nx-skip-build: building ${projectName}, ${range.reason}`)
       return
@@ -23,6 +37,12 @@ module.exports = {
     let known
     let affected
     try {
+      if (sameContent(range.base, range.head, process.cwd())) {
+        console.log(
+          `nx-skip-build: building ${projectName}, ${range.base} has the same files as ${range.head}, so it is not the commit this site last deployed`,
+        )
+        return
+      }
       known = nxProjects(process.cwd())
       affected = nxAffectedProjects(range.base, range.head, process.cwd())
     } catch (error) {
