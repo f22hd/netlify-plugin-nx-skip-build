@@ -1,1 +1,21 @@
 name: 'netlify-plugin-nx-skip-build'
+inputs:
+  - name: ignoreFiles
+    description: >-
+      Globs of files that never make a site build on their own, matched from the
+      repository root (e.g. package.json, package-lock.json, **/*.md). When set,
+      the plugin asks nx about the remaining changed files only.
+  - name: ignoreDeletedProjects
+    description: >-
+      Ignore the files of a project whose whole directory is gone at the new
+      commit. nx owns no project for them, so it marks every project affected.
+    default: false
+  - name: projectDirs
+    description:
+      Directories that hold one project per folder, for ignoreDeletedProjects.
+    default: ['apps', 'libs']
+  - name: deployAllMarker
+    description: >-
+      Text in a commit message (e.g. a squash-merged pull request's title) that
+      builds every site once. Empty disables it.
+    default: '[deploy all]'

@@ -7,10 +7,38 @@ const {
   publishedCommit,
   nxProjects,
   nxAffectedProjects,
+  nxAffectedByFiles,
+  changedFiles,
+  filterChangedFiles,
+  dirExistsAt,
+  commitsMention,
 } = require('./affected')
 
+const DEFAULT_DEPLOY_ALL_MARKER = '[deploy all]'
+
+// Which projects to compare against: nx's own diff of base..head, or, when
+// ignoreFiles or ignoreDeletedProjects is set, nx on the files left after the
+// ignored ones are dropped.
+function affectedProjects(range, inputs, cwd) {
+  const filtering =
+    (inputs.ignoreFiles && inputs.ignoreFiles.length > 0) ||
+    inputs.ignoreDeletedProjects
+  if (!filtering) return nxAffectedProjects(range.base, range.head, cwd)
+
+  const files = changedFiles(range.base, range.head, cwd)
+  const { kept, ignored, deleted } = filterChangedFiles(
+    files,
+    inputs,
+    dirExistsAt(range.head, cwd),
+  )
+  console.log(
+    `nx-skip-build: ${files.length} changed files; ${ignored.length} match ignoreFiles, ${deleted.length} belong to deleted projects, ${kept.length} decide`,
+  )
+  return nxAffectedByFiles(kept, cwd)
+}
+
 module.exports = {
-  onPreBuild: async ({ utils, constants }) => {
+  onPreBuild: async ({ utils, constants, inputs = {} }) => {
     const { name: projectName, source } = resolveProjectName(
       process.env,
       constants,
@@ -43,8 +71,18 @@ module.exports = {
         )
         return
       }
+      const marker =
+        inputs.deployAllMarker === undefined
+          ? DEFAULT_DEPLOY_ALL_MARKER
+          : inputs.deployAllMarker
+      if (commitsMention(range.base, range.head, marker, process.cwd())) {
+        console.log(
+          `nx-skip-build: building ${projectName}, a commit message contains ${marker}`,
+        )
+        return
+      }
       known = nxProjects(process.cwd())
-      affected = nxAffectedProjects(range.base, range.head, process.cwd())
+      affected = affectedProjects(range, inputs, process.cwd())
     } catch (error) {
       // Fail open: an nx or git error must never drop a deploy.
       console.warn(

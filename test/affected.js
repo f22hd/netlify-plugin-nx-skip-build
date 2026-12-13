@@ -15,6 +15,10 @@ const {
   decideFromNx,
   sameContent,
   publishedCommit,
+  parseProjectList,
+  globToRegExp,
+  filterChangedFiles,
+  commitsMention,
 } = require('../src/affected')
 const { run } = require('../bin/ignore')
 const plugin = require('../src')
@@ -192,7 +196,7 @@ test('ignore command exits 0 to skip and 1 to build', (t) => {
   t.is(exec('blog'), 1)
 })
 
-async function runPlugin(cwd, env, constants = {}) {
+async function runPlugin(cwd, env, constants = {}, inputs = {}) {
   const saved = { ...process.env }
   const savedCwd = process.cwd()
   Object.assign(process.env, env)
@@ -202,6 +206,7 @@ async function runPlugin(cwd, env, constants = {}) {
     await plugin.onPreBuild({
       utils: { build: { cancelBuild: () => (cancelled = true) } },
       constants: { PUBLISH_DIR: 'dist/apps/shop', ...constants },
+      inputs,
     })
   } finally {
     process.chdir(savedCwd)
@@ -379,3 +384,150 @@ test.serial(
     )
   },
 )
+
+test('project lists are read one per line or as a JSON array', (t) => {
+  t.deepEqual(parseProjectList('shop\nblog\n'), ['shop', 'blog'])
+  t.deepEqual(parseProjectList('["shop","blog"]\n'), ['shop', 'blog'])
+  t.deepEqual(parseProjectList(''), [])
+})
+
+test('globs match from the repository root', (t) => {
+  t.true(globToRegExp('package.json').test('package.json'))
+  t.false(globToRegExp('package.json').test('apps/shop/package.json'))
+  t.true(globToRegExp('**/*.md').test('README.md'))
+  t.true(globToRegExp('**/*.md').test('apps/shop/docs/a.md'))
+  t.true(globToRegExp('libs/*/vite.config.ts').test('libs/ui/vite.config.ts'))
+  t.false(
+    globToRegExp('libs/*/vite.config.ts').test('libs/ui/src/vite.config.ts'),
+  )
+  t.true(globToRegExp('libs/**').test('libs/ui/src/a.ts'))
+  t.false(globToRegExp('package.json').test('packageXjson'))
+})
+
+test('filterChangedFiles drops ignored files and deleted projects only', (t) => {
+  const existing = new Set(['apps/shop', 'libs/ui'])
+  const result = filterChangedFiles(
+    [
+      'package.json',
+      'package-lock.json',
+      'apps/shop/src/a.ts',
+      'apps/old/project.json',
+      'libs/gone/src/index.ts',
+      'libs/ui/src/b.ts',
+      'tsconfig.base.json',
+    ],
+    {
+      ignoreFiles: ['package.json', 'package-lock.json'],
+      ignoreDeletedProjects: true,
+    },
+    (dir) => existing.has(dir),
+  )
+  t.deepEqual(result.kept, [
+    'apps/shop/src/a.ts',
+    'libs/ui/src/b.ts',
+    'tsconfig.base.json',
+  ])
+  t.deepEqual(result.ignored, ['package.json', 'package-lock.json'])
+  t.deepEqual(result.deleted, [
+    'apps/old/project.json',
+    'libs/gone/src/index.ts',
+  ])
+})
+
+test('deleted projects are kept unless ignoreDeletedProjects is on', (t) => {
+  const result = filterChangedFiles(['apps/old/project.json'], {}, () => false)
+  t.deepEqual(result.kept, ['apps/old/project.json'])
+})
+
+test('commitsMention finds the marker in any message of the range', (t) => {
+  const cwd = workspace()
+  const first = commit(cwd, 'apps/shop/src/main.ts')
+  commit(cwd, 'apps/blog/src/main.ts')
+  git(
+    cwd,
+    '-c',
+    'user.name=t',
+    '-c',
+    'user.email=t@t',
+    'commit',
+    '-q',
+    '--allow-empty',
+    '-m',
+    'chore: bump react [Deploy All]',
+  )
+  const head = git(cwd, 'rev-parse', 'HEAD')
+  t.true(commitsMention(first, head, '[deploy all]', cwd))
+  t.false(commitsMention(first, head, '', cwd))
+  t.false(
+    commitsMention(first, git(cwd, 'rev-parse', 'HEAD^'), '[deploy all]', cwd),
+  )
+})
+
+// A fake nx that answers --files with the apps those files sit in.
+function fakeNxByFiles(cwd) {
+  const nx = join(cwd, 'node_modules', '.bin', 'nx')
+  mkdirSync(dirname(nx), { recursive: true })
+  writeFileSync(
+    nx,
+    [
+      '#!/bin/sh',
+      'case "$4" in',
+      '  --files=*) printf "%s" "${4#--files=}" | tr "," "\\n" | sed -n "s#^apps/\\([^/]*\\)/.*#\\1#p" | sort -u ;;',
+      '  --base=*) printf "shop\\nblog\\n" ;;',
+      '  *) printf "shop\\nblog\\n" ;;',
+      'esac',
+      '',
+    ].join('\n'),
+    { mode: 0o755 },
+  )
+}
+
+test.serial(
+  'ignoreFiles keeps a lockfile bump from building other apps',
+  async (t) => {
+    const cwd = workspace()
+    const first = commit(cwd, 'apps/shop/src/main.ts')
+    commit(cwd, 'package.json')
+    commit(cwd, 'package-lock.json')
+    const head = commit(cwd, 'apps/blog/src/main.ts')
+    fakeNxByFiles(cwd)
+    const range = { CACHED_COMMIT_REF: first, COMMIT_REF: head }
+    const inputs = { ignoreFiles: ['package.json', 'package-lock.json'] }
+
+    t.true(await runPlugin(cwd, { ...range, PROJECT_NAME: 'shop' }, {}, inputs))
+    t.false(
+      await runPlugin(cwd, { ...range, PROJECT_NAME: 'blog' }, {}, inputs),
+    )
+    // Without the input nx sees every change and shop builds too.
+    t.false(await runPlugin(cwd, { ...range, PROJECT_NAME: 'shop' }))
+  },
+)
+
+test.serial('the deploy-all marker builds a site nx would skip', async (t) => {
+  const cwd = workspace()
+  const first = commit(cwd, 'apps/shop/src/main.ts')
+  commit(cwd, 'apps/blog/src/main.ts')
+  git(
+    cwd,
+    '-c',
+    'user.name=t',
+    '-c',
+    'user.email=t@t',
+    'commit',
+    '-q',
+    '--allow-empty',
+    '-m',
+    'chore: upgrade vite [deploy all]',
+  )
+  const head = git(cwd, 'rev-parse', 'HEAD')
+  fakeNxByFiles(cwd)
+  const env = {
+    CACHED_COMMIT_REF: first,
+    COMMIT_REF: head,
+    PROJECT_NAME: 'shop',
+  }
+  const inputs = { ignoreFiles: ['package.json'] }
+
+  t.false(await runPlugin(cwd, env, {}, inputs))
+  t.true(await runPlugin(cwd, env, {}, { ...inputs, deployAllMarker: '' }))
+})
