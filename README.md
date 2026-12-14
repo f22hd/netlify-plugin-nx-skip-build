@@ -1,4 +1,7 @@
-A Netlify Build plugin that skips not affected apps in your nx monorepo.
+# netlify-plugin-nx-skip-build
+
+A Netlify Build plugin for nx monorepos: it cancels a site's build when your
+change doesn't affect that site's nx app.
 
 <p align="center">
   <a aria-label="npm version" href="https://www.npmjs.com/package/netlify-plugin-nx-skip-build">
@@ -9,7 +12,7 @@ A Netlify Build plugin that skips not affected apps in your nx monorepo.
   </a>
 </p>
 
-### Install
+## Install
 
 Install the module
 
@@ -34,7 +37,7 @@ site deploys from what Netlify passes it, in this order:
 If the derived name is not an nx project in the workspace, the site builds and
 the log tells you to set `PROJECT_NAME`. It is never cancelled on a guess.
 
-### How does it work?
+## How does it work?
 
 In `onPreBuild` the plugin runs
 `nx show projects --affected --base=<base> --head=$COMMIT_REF` and cancels the
@@ -69,7 +72,7 @@ plugin runs `nx show projects --affected --files=<the other changed files>`
 instead, so removing one app does not rebuild every site. Turn this off with
 `ignoreDeletedProjects = false` in `[plugins.inputs]`.
 
-### Optional: skip even earlier with the `ignore` command
+## Optional: skip even earlier with the `ignore` command
 
 Build plugins run after the dependency install. To skip before it, also add the
 `nx-skip-build-ignore` bin as Netlify's ignore command:
@@ -79,6 +82,9 @@ Build plugins run after the dependency install. To skip before it, also add the
   ignore = "npx -y -p netlify-plugin-nx-skip-build@<version> nx-skip-build-ignore"
 ```
 
+Use the same `<version>` as the plugin in your `package.json`, so the ignore
+step and the plugin always make their decisions with the same code.
+
 Netlify passes the ignore step neither the package nor the publish directory
 (only `SITE_NAME`/`SITE_ID`, and the working directory is the repository root),
 so this step **requires `PROJECT_NAME` on each site**; without it the step just
@@ -86,7 +92,7 @@ lets the build continue and the plugin decides. It skips only when every changed
 file is inside **another app's** directory (`apps/<other-app>/`), and assumes no
 app imports another app, which nx enforces by default.
 
-### Environment variables
+## Environment variables
 
 All optional.
 
@@ -98,11 +104,21 @@ All optional.
 | `NX_SKIP_PROJECT_ROOT` | ignore command | The project's directory. Defaults to `<NX_SKIP_APPS_DIR>/<PROJECT_NAME>`.                 |
 | `NX_SKIP_IGNORE_PATHS` | ignore command | Comma-separated path prefixes that never trigger a build, e.g. `docs/,.github/,.claude/`. |
 
-### Resources
+## Resources
 
 - [netlify-blog](https://www.netlify.com/blog/2020/04/21/deploying-nx-monorepos-to-netlify/)
 - [Netlify: ignore builds](https://docs.netlify.com/configure-builds/ignore-builds/)
 
-### Contribution
+## Changelog
+
+See [CHANGELOG.md](CHANGELOG.md), or the
+[GitHub Releases](https://github.com/f22hd/netlify-plugin-nx-skip-build/releases)
+for every published version.
+
+## Contribution
 
 Your suggestions and contribution are very welcome to make this plugin helpful.
+See [CONTRIBUTING.md](CONTRIBUTING.md) to get set up. Pull request titles must
+follow [Conventional Commits](https://www.conventionalcommits.org) (`fix:`,
+`feat:`, ...): the squashed title decides the next version and its changelog
+entry.
