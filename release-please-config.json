@@ -1,0 +1,13 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+  "last-release-sha": "5238b3365bd1a3f5892f90164ecb98972e27c016",
+  "packages": {
+    ".": {
+      "release-type": "node",
+      "package-name": "netlify-plugin-nx-skip-build",
+      "include-component-in-tag": false,
+      "bump-minor-pre-major": true,
+      "changelog-path": "CHANGELOG.md"
+    }
+  }
+}
