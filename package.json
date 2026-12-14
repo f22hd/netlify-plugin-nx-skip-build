@@ -40,8 +40,7 @@
     "lint": "npm run eslint && npm run prettier",
     "eslint": "eslint --ignore-path .gitignore --fix --cache --format=codeframe --max-warnings=0 \"{src,bin,test}/**/*.js\"",
     "prettier": "prettier --ignore-path .gitignore --write --loglevel warn \"{.github,src,bin,test}/**/*.{js,md,yml,json}\" \"*.{js,md,yml,json}\"",
-    "ava": "cross-env FORCE_COLOR=1 ava --verbose",
-    "release": "release-it"
+    "ava": "cross-env FORCE_COLOR=1 ava --verbose"
   },
   "devDependencies": {
     "@netlify/build": "^18.17.5",
@@ -54,8 +53,7 @@
     "eslint-plugin-prettier": "^4.0.0",
     "execa": "^5.0.0",
     "netlify-cli": "^6.14.0",
-    "prettier": "^2.1.2",
-    "release-it": "^14.0.3"
+    "prettier": "^2.1.2"
   },
   "bin": {
     "nx-skip-build-ignore": "bin/ignore.js"

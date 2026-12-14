@@ -68,8 +68,19 @@ npm test
 
 Runs both unit tests and linting.
 
-```bash
-npm run release
-```
+## Releasing
 
-Publishes this plugin to `npm`.
+Releases are automated with
+[release-please](https://github.com/googleapis/release-please). Do not bump the
+version or publish by hand.
+
+1. Give every pull request a
+   [Conventional Commits](https://www.conventionalcommits.org) title, since it
+   becomes the squashed commit on `master`: `fix:` releases a patch, `feat:` a
+   minor version (while below 1.0.0, a breaking change `feat!:` is a minor bump
+   too).
+2. Each merge to `master` updates an open "chore(master): release x.y.z" pull
+   request with the next version and the `CHANGELOG.md` entry.
+3. Merging that release pull request tags `vx.y.z`, creates the GitHub Release,
+   and publishes the package to `npm` from CI (trusted publishing, with
+   provenance).
