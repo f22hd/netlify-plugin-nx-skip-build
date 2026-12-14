@@ -16,9 +16,8 @@ const {
   sameContent,
   publishedCommit,
   parseProjectList,
-  globToRegExp,
-  filterChangedFiles,
-  commitsMention,
+  removedProjectRoots,
+  withoutRemovedProjects,
 } = require('../src/affected')
 const { run } = require('../bin/ignore')
 const plugin = require('../src')
@@ -391,58 +390,8 @@ test('project lists are read one per line or as a JSON array', (t) => {
   t.deepEqual(parseProjectList(''), [])
 })
 
-test('globs match from the repository root', (t) => {
-  t.true(globToRegExp('package.json').test('package.json'))
-  t.false(globToRegExp('package.json').test('apps/shop/package.json'))
-  t.true(globToRegExp('**/*.md').test('README.md'))
-  t.true(globToRegExp('**/*.md').test('apps/shop/docs/a.md'))
-  t.true(globToRegExp('libs/*/vite.config.ts').test('libs/ui/vite.config.ts'))
-  t.false(
-    globToRegExp('libs/*/vite.config.ts').test('libs/ui/src/vite.config.ts'),
-  )
-  t.true(globToRegExp('libs/**').test('libs/ui/src/a.ts'))
-  t.false(globToRegExp('package.json').test('packageXjson'))
-})
-
-test('filterChangedFiles drops ignored files and deleted projects only', (t) => {
-  const existing = new Set(['apps/shop', 'libs/ui'])
-  const result = filterChangedFiles(
-    [
-      'package.json',
-      'package-lock.json',
-      'apps/shop/src/a.ts',
-      'apps/old/project.json',
-      'libs/gone/src/index.ts',
-      'libs/ui/src/b.ts',
-      'tsconfig.base.json',
-    ],
-    {
-      ignoreFiles: ['package.json', 'package-lock.json'],
-      ignoreDeletedProjects: true,
-    },
-    (dir) => existing.has(dir),
-  )
-  t.deepEqual(result.kept, [
-    'apps/shop/src/a.ts',
-    'libs/ui/src/b.ts',
-    'tsconfig.base.json',
-  ])
-  t.deepEqual(result.ignored, ['package.json', 'package-lock.json'])
-  t.deepEqual(result.deleted, [
-    'apps/old/project.json',
-    'libs/gone/src/index.ts',
-  ])
-})
-
-test('deleted projects are kept unless ignoreDeletedProjects is on', (t) => {
-  const result = filterChangedFiles(['apps/old/project.json'], {}, () => false)
-  t.deepEqual(result.kept, ['apps/old/project.json'])
-})
-
-test('commitsMention finds the marker in any message of the range', (t) => {
-  const cwd = workspace()
-  const first = commit(cwd, 'apps/shop/src/main.ts')
-  commit(cwd, 'apps/blog/src/main.ts')
+function remove(cwd, dir) {
+  git(cwd, 'rm', '-rq', dir)
   git(
     cwd,
     '-c',
@@ -450,16 +399,48 @@ test('commitsMention finds the marker in any message of the range', (t) => {
     '-c',
     'user.email=t@t',
     'commit',
-    '-q',
-    '--allow-empty',
-    '-m',
-    'chore: bump react [Deploy All]',
+    '-qm',
+    `rm ${dir}`,
   )
-  const head = git(cwd, 'rev-parse', 'HEAD')
-  t.true(commitsMention(first, head, '[deploy all]', cwd))
-  t.false(commitsMention(first, head, '', cwd))
-  t.false(
-    commitsMention(first, git(cwd, 'rev-parse', 'HEAD^'), '[deploy all]', cwd),
+  return git(cwd, 'rev-parse', 'HEAD')
+}
+
+test('removedProjectRoots finds projects whose project.json and directory are gone', (t) => {
+  const cwd = workspace()
+  commit(cwd, 'project.json')
+  commit(cwd, 'apps/old/project.json')
+  commit(cwd, 'apps/old/src/main.ts')
+  commit(cwd, 'packages/deep/lib/project.json')
+  commit(cwd, 'apps/kept/project.json')
+  const base = commit(cwd, 'apps/kept/src/main.ts')
+  remove(cwd, 'apps/old')
+  remove(cwd, 'packages/deep')
+  // A project.json deleted while its directory stays (nx can still infer a
+  // project from package.json) is not a removed project.
+  remove(cwd, 'apps/kept/project.json')
+  // Nor is the workspace root.
+  const head = remove(cwd, 'project.json')
+
+  t.deepEqual(removedProjectRoots(base, head, cwd).sort(), [
+    'apps/old',
+    'packages/deep/lib',
+  ])
+  t.deepEqual(removedProjectRoots(base, base, cwd), [])
+})
+
+test('withoutRemovedProjects drops only the files under a removed root', (t) => {
+  t.deepEqual(
+    withoutRemovedProjects(
+      [
+        'apps/old/project.json',
+        'apps/old/src/a.ts',
+        'apps/older/src/b.ts',
+        'apps/shop/src/c.ts',
+        'package.json',
+      ],
+      ['apps/old'],
+    ),
+    ['apps/older/src/b.ts', 'apps/shop/src/c.ts', 'package.json'],
   )
 })
 
@@ -483,51 +464,46 @@ function fakeNxByFiles(cwd) {
 }
 
 test.serial(
-  'ignoreFiles keeps a lockfile bump from building other apps',
+  'removing a project does not build the sites it never touched',
   async (t) => {
     const cwd = workspace()
+    commit(cwd, 'apps/old/project.json')
     const first = commit(cwd, 'apps/shop/src/main.ts')
-    commit(cwd, 'package.json')
-    commit(cwd, 'package-lock.json')
-    const head = commit(cwd, 'apps/blog/src/main.ts')
+    commit(cwd, 'apps/blog/src/main.ts')
+    const head = remove(cwd, 'apps/old')
     fakeNxByFiles(cwd)
     const range = { CACHED_COMMIT_REF: first, COMMIT_REF: head }
-    const inputs = { ignoreFiles: ['package.json', 'package-lock.json'] }
 
-    t.true(await runPlugin(cwd, { ...range, PROJECT_NAME: 'shop' }, {}, inputs))
+    // On by default: nx sees only apps/blog, so shop skips and blog builds.
+    t.true(await runPlugin(cwd, { ...range, PROJECT_NAME: 'shop' }))
+    t.false(await runPlugin(cwd, { ...range, PROJECT_NAME: 'blog' }))
+    // Turned off, nx diffs the whole range and marks every project.
     t.false(
-      await runPlugin(cwd, { ...range, PROJECT_NAME: 'blog' }, {}, inputs),
+      await runPlugin(
+        cwd,
+        { ...range, PROJECT_NAME: 'shop' },
+        {},
+        { ignoreDeletedProjects: false },
+      ),
     )
-    // Without the input nx sees every change and shop builds too.
-    t.false(await runPlugin(cwd, { ...range, PROJECT_NAME: 'shop' }))
   },
 )
 
-test.serial('the deploy-all marker builds a site nx would skip', async (t) => {
-  const cwd = workspace()
-  const first = commit(cwd, 'apps/shop/src/main.ts')
-  commit(cwd, 'apps/blog/src/main.ts')
-  git(
-    cwd,
-    '-c',
-    'user.name=t',
-    '-c',
-    'user.email=t@t',
-    'commit',
-    '-q',
-    '--allow-empty',
-    '-m',
-    'chore: upgrade vite [deploy all]',
-  )
-  const head = git(cwd, 'rev-parse', 'HEAD')
-  fakeNxByFiles(cwd)
-  const env = {
-    CACHED_COMMIT_REF: first,
-    COMMIT_REF: head,
-    PROJECT_NAME: 'shop',
-  }
-  const inputs = { ignoreFiles: ['package.json'] }
+test.serial(
+  'a change that removes no project keeps the base and head diff',
+  async (t) => {
+    const cwd = workspace()
+    const first = commit(cwd, 'apps/shop/src/main.ts')
+    const head = commit(cwd, 'apps/blog/src/main.ts')
+    fakeNxByFiles(cwd)
 
-  t.false(await runPlugin(cwd, env, {}, inputs))
-  t.true(await runPlugin(cwd, env, {}, { ...inputs, deployAllMarker: '' }))
-})
+    // The --base answer lists shop; a --files answer would not.
+    t.false(
+      await runPlugin(cwd, {
+        CACHED_COMMIT_REF: first,
+        COMMIT_REF: head,
+        PROJECT_NAME: 'shop',
+      }),
+    )
+  },
+)

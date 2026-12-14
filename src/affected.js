@@ -146,73 +146,29 @@ function parseProjectList(output) {
     .filter(Boolean)
 }
 
-function escapeRegExp(text) {
-  return text.replace(/[.+^${}()|[\]\\]/g, '\\$&')
+// The directories of the projects removed between base and head: the folders
+// of the project.json files the diff deletes, when the folder itself is gone at
+// head too. nx owns no project for their files, so it would mark every project
+// as affected.
+function removedProjectRoots(base, head, cwd) {
+  const output = execFileSync(
+    'git',
+    ['diff', '--name-only', '--no-renames', '--diff-filter=D', base, head],
+    { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+  )
+  const exists = dirExistsAt(head, cwd)
+  return output
+    .split('\n')
+    .filter((file) => file.endsWith('/project.json'))
+    .map((file) => file.slice(0, -'/project.json'.length))
+    .filter((dir) => !exists(dir))
 }
 
-// A small glob: `**/` is any number of directories, `**` anything, `*`
-// anything but `/`, `?` one character but `/`. Patterns match the whole path
-// from the repository root, so `package.json` is only the root one and
-// `**/*.md` is any Markdown file.
-function globToRegExp(pattern) {
-  let source = ''
-  for (let i = 0; i < pattern.length; i++) {
-    const char = pattern[i]
-    if (char === '*' && pattern[i + 1] === '*') {
-      if (pattern[i + 2] === '/') {
-        source += '(?:.*/)?'
-        i += 2
-      } else {
-        source += '.*'
-        i += 1
-      }
-    } else if (char === '*') {
-      source += '[^/]*'
-    } else if (char === '?') {
-      source += '[^/]'
-    } else {
-      source += escapeRegExp(char)
-    }
-  }
-  return new RegExp(`^${source}$`)
-}
-
-// The project directory a path sits in (`apps/shop` for apps/shop/src/a.ts),
-// or null when it is not inside one of projectDirs.
-function projectDirOf(file, projectDirs) {
-  const dir = projectDirs
-    .map((root) => root.replace(/\/+$/, ''))
-    .find((root) => file.startsWith(`${root}/`))
-  if (!dir) return null
-  const name = file.slice(dir.length + 1).split('/')[0]
-  return name && file.length > dir.length + 1 + name.length
-    ? `${dir}/${name}`
-    : null
-}
-
-// Drops the changed files that must not decide a build on their own: those
-// matching ignoreFiles, and, with ignoreDeletedProjects, those of a project
-// whose whole directory is gone at head. nx owns no project for such files,
-// so it marks every project as affected. dirExists(dir) answers for head.
-function filterChangedFiles(files, options, dirExists) {
-  const patterns = (options.ignoreFiles || []).map(globToRegExp)
-  const projectDirs = options.projectDirs || ['apps', 'libs']
-  const kept = []
-  const ignored = []
-  const deleted = []
-  for (const file of files) {
-    if (patterns.some((pattern) => pattern.test(file))) {
-      ignored.push(file)
-      continue
-    }
-    const dir = options.ignoreDeletedProjects && projectDirOf(file, projectDirs)
-    if (dir && !dirExists(dir)) {
-      deleted.push(file)
-      continue
-    }
-    kept.push(file)
-  }
-  return { kept, ignored, deleted }
+// The changed files outside the removed project roots.
+function withoutRemovedProjects(files, roots) {
+  return files.filter(
+    (file) => !roots.some((root) => file.startsWith(`${root}/`)),
+  )
 }
 
 function dirExistsAt(head, cwd) {
@@ -227,18 +183,6 @@ function dirExistsAt(head, cwd) {
       return false
     }
   }
-}
-
-// True when a commit message between base and head contains the marker, e.g.
-// "[deploy all]" in a squash-merged pull request's title.
-function commitsMention(base, head, marker, cwd) {
-  if (!marker) return false
-  const messages = execFileSync(
-    'git',
-    ['log', '--format=%B', `${base}..${head}`],
-    { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
-  )
-  return messages.toLowerCase().includes(marker.toLowerCase())
 }
 
 // True when two commits hold exactly the same files. A new commit whose base
@@ -322,6 +266,8 @@ function nxAffectedProjects(base, head, cwd) {
 // The projects nx reports as affected by exactly these files.
 function nxAffectedByFiles(files, cwd) {
   if (files.length === 0) return []
+  // One argv string: past Linux's 128 KB per argument (MAX_ARG_STRLEN) this
+  // throws E2BIG, and the caller fails open and builds.
   return runNx(
     ['show', 'projects', '--affected', `--files=${files.join(',')}`],
     cwd,
@@ -343,8 +289,6 @@ module.exports = {
   nxAffectedProjects,
   nxAffectedByFiles,
   parseProjectList,
-  globToRegExp,
-  filterChangedFiles,
-  dirExistsAt,
-  commitsMention,
+  removedProjectRoots,
+  withoutRemovedProjects,
 }

@@ -9,30 +9,29 @@ const {
   nxAffectedProjects,
   nxAffectedByFiles,
   changedFiles,
-  filterChangedFiles,
-  dirExistsAt,
-  commitsMention,
+  removedProjectRoots,
+  withoutRemovedProjects,
 } = require('./affected')
 
-const DEFAULT_DEPLOY_ALL_MARKER = '[deploy all]'
-
-// Which projects to compare against: nx's own diff of base..head, or, when
-// ignoreFiles or ignoreDeletedProjects is set, nx on the files left after the
-// ignored ones are dropped.
+// Which projects to compare against: nx's own diff of base..head, or, when the
+// range removes a project, nx on the changed files outside the removed
+// project's directory. Without that, nx owns no project for the deleted files
+// and marks every project affected.
 function affectedProjects(range, inputs, cwd) {
-  const filtering =
-    (inputs.ignoreFiles && inputs.ignoreFiles.length > 0) ||
-    inputs.ignoreDeletedProjects
-  if (!filtering) return nxAffectedProjects(range.base, range.head, cwd)
+  const roots =
+    inputs.ignoreDeletedProjects === false
+      ? []
+      : removedProjectRoots(range.base, range.head, cwd)
+  if (roots.length === 0) return nxAffectedProjects(range.base, range.head, cwd)
 
   const files = changedFiles(range.base, range.head, cwd)
-  const { kept, ignored, deleted } = filterChangedFiles(
-    files,
-    inputs,
-    dirExistsAt(range.head, cwd),
-  )
+  const kept = withoutRemovedProjects(files, roots)
   console.log(
-    `nx-skip-build: ${files.length} changed files; ${ignored.length} match ignoreFiles, ${deleted.length} belong to deleted projects, ${kept.length} decide`,
+    `nx-skip-build: removed ${roots.join(', ')}; ${
+      files.length - kept.length
+    } of ${files.length} changed files are theirs, the other ${
+      kept.length
+    } decide`,
   )
   return nxAffectedByFiles(kept, cwd)
 }
@@ -68,16 +67,6 @@ module.exports = {
       if (sameContent(range.base, range.head, process.cwd())) {
         console.log(
           `nx-skip-build: building ${projectName}, ${range.base} has the same files as ${range.head}, so it is not the commit this site last deployed`,
-        )
-        return
-      }
-      const marker =
-        inputs.deployAllMarker === undefined
-          ? DEFAULT_DEPLOY_ALL_MARKER
-          : inputs.deployAllMarker
-      if (commitsMention(range.base, range.head, marker, process.cwd())) {
-        console.log(
-          `nx-skip-build: building ${projectName}, a commit message contains ${marker}`,
         )
         return
       }

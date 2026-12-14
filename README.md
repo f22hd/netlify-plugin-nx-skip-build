@@ -63,49 +63,11 @@ It fails open:
 A skipped deploy that should have shipped is worse than an unneeded build. Set
 `NX_FORCE_DEPLOYMENT=true` to force one build.
 
-### Optional: build only the app that changed
-
-By default every file in the change counts, as nx sees it. So a commit that
-bumps a dependency for one app changes `package.json` and `package-lock.json`,
-nx marks every project that uses that dependency, and their sites all build.
-Removing a project does the same: nx owns no project for the deleted files, so
-it marks every project.
-
-To decide on the app's own changes only, list the files that must not trigger a
-build on their own:
-
-```toml
-[[plugins]]
-  package = "netlify-plugin-nx-skip-build"
-  [plugins.inputs]
-    ignoreFiles = [
-      "package.json",
-      "package-lock.json",
-      "nx.json",
-      "tsconfig.base.json",
-      "libs/*/vite.config.ts",
-      "**/*.md",
-    ]
-    ignoreDeletedProjects = true
-```
-
-- `ignoreFiles`: globs matched from the repository root (`*` stays inside one
-  directory, `**/` spans any). The plugin drops the matching files and runs
-  `nx show projects --affected --files=<the rest>`. If nothing is left, the site
-  skips.
-- `ignoreDeletedProjects`: drops the files of a project whose whole directory
-  (under `projectDirs`, default `apps` and `libs`) is gone at the new commit.
-
-The trade-off: a dependency upgrade meant for every app (a new React, a new
-Vite) no longer rebuilds the others by itself. Use the deploy-all marker for
-that.
-
-### Deploy every site once
-
-Put `[deploy all]` in a commit message, for example in the title of a pull
-request you squash-merge. Every site whose deploy range contains that commit
-builds, whatever nx says. Change the text with the `deployAllMarker` input, or
-set it to `""` to turn it off. `NX_FORCE_DEPLOYMENT=true` still forces one site.
+When the change removes a project (its `project.json` is deleted and its
+directory is gone), that project's files are left out of the affected check: the
+plugin runs `nx show projects --affected --files=<the other changed files>`
+instead, so removing one app does not rebuild every site. Turn this off with
+`ignoreDeletedProjects = false` in `[plugins.inputs]`.
 
 ### Optional: skip even earlier with the `ignore` command
 
