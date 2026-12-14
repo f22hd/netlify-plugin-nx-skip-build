@@ -1,1 +1,8 @@
 name: 'netlify-plugin-nx-skip-build'
+inputs:
+  - name: ignoreDeletedProjects
+    description: >-
+      Leave out the files of a project the change removes (its project.json is
+      deleted and its directory is gone). nx owns no project for them, so it
+      would mark every project affected.
+    default: true

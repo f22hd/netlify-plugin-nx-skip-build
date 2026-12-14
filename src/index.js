@@ -7,10 +7,37 @@ const {
   publishedCommit,
   nxProjects,
   nxAffectedProjects,
+  nxAffectedByFiles,
+  changedFiles,
+  removedProjectRoots,
+  withoutRemovedProjects,
 } = require('./affected')
 
+// Which projects to compare against: nx's own diff of base..head, or, when the
+// range removes a project, nx on the changed files outside the removed
+// project's directory. Without that, nx owns no project for the deleted files
+// and marks every project affected.
+function affectedProjects(range, inputs, cwd) {
+  const roots =
+    inputs.ignoreDeletedProjects === false
+      ? []
+      : removedProjectRoots(range.base, range.head, cwd)
+  if (roots.length === 0) return nxAffectedProjects(range.base, range.head, cwd)
+
+  const files = changedFiles(range.base, range.head, cwd)
+  const kept = withoutRemovedProjects(files, roots)
+  console.log(
+    `nx-skip-build: removed ${roots.join(', ')}; ${
+      files.length - kept.length
+    } of ${files.length} changed files are theirs, the other ${
+      kept.length
+    } decide`,
+  )
+  return nxAffectedByFiles(kept, cwd)
+}
+
 module.exports = {
-  onPreBuild: async ({ utils, constants }) => {
+  onPreBuild: async ({ utils, constants, inputs = {} }) => {
     const { name: projectName, source } = resolveProjectName(
       process.env,
       constants,
@@ -44,7 +71,7 @@ module.exports = {
         return
       }
       known = nxProjects(process.cwd())
-      affected = nxAffectedProjects(range.base, range.head, process.cwd())
+      affected = affectedProjects(range, inputs, process.cwd())
     } catch (error) {
       // Fail open: an nx or git error must never drop a deploy.
       console.warn(

@@ -15,6 +15,9 @@ const {
   decideFromNx,
   sameContent,
   publishedCommit,
+  parseProjectList,
+  removedProjectRoots,
+  withoutRemovedProjects,
 } = require('../src/affected')
 const { run } = require('../bin/ignore')
 const plugin = require('../src')
@@ -192,7 +195,7 @@ test('ignore command exits 0 to skip and 1 to build', (t) => {
   t.is(exec('blog'), 1)
 })
 
-async function runPlugin(cwd, env, constants = {}) {
+async function runPlugin(cwd, env, constants = {}, inputs = {}) {
   const saved = { ...process.env }
   const savedCwd = process.cwd()
   Object.assign(process.env, env)
@@ -202,6 +205,7 @@ async function runPlugin(cwd, env, constants = {}) {
     await plugin.onPreBuild({
       utils: { build: { cancelBuild: () => (cancelled = true) } },
       constants: { PUBLISH_DIR: 'dist/apps/shop', ...constants },
+      inputs,
     })
   } finally {
     process.chdir(savedCwd)
@@ -375,6 +379,130 @@ test.serial(
         PROJECT_NAME: 'shop',
         CACHED_COMMIT_REF: first,
         COMMIT_REF: other,
+      }),
+    )
+  },
+)
+
+test('project lists are read one per line or as a JSON array', (t) => {
+  t.deepEqual(parseProjectList('shop\nblog\n'), ['shop', 'blog'])
+  t.deepEqual(parseProjectList('["shop","blog"]\n'), ['shop', 'blog'])
+  t.deepEqual(parseProjectList(''), [])
+})
+
+function remove(cwd, dir) {
+  git(cwd, 'rm', '-rq', dir)
+  git(
+    cwd,
+    '-c',
+    'user.name=t',
+    '-c',
+    'user.email=t@t',
+    'commit',
+    '-qm',
+    `rm ${dir}`,
+  )
+  return git(cwd, 'rev-parse', 'HEAD')
+}
+
+test('removedProjectRoots finds projects whose project.json and directory are gone', (t) => {
+  const cwd = workspace()
+  commit(cwd, 'project.json')
+  commit(cwd, 'apps/old/project.json')
+  commit(cwd, 'apps/old/src/main.ts')
+  commit(cwd, 'packages/deep/lib/project.json')
+  commit(cwd, 'apps/kept/project.json')
+  const base = commit(cwd, 'apps/kept/src/main.ts')
+  remove(cwd, 'apps/old')
+  remove(cwd, 'packages/deep')
+  // A project.json deleted while its directory stays (nx can still infer a
+  // project from package.json) is not a removed project.
+  remove(cwd, 'apps/kept/project.json')
+  // Nor is the workspace root.
+  const head = remove(cwd, 'project.json')
+
+  t.deepEqual(removedProjectRoots(base, head, cwd).sort(), [
+    'apps/old',
+    'packages/deep/lib',
+  ])
+  t.deepEqual(removedProjectRoots(base, base, cwd), [])
+})
+
+test('withoutRemovedProjects drops only the files under a removed root', (t) => {
+  t.deepEqual(
+    withoutRemovedProjects(
+      [
+        'apps/old/project.json',
+        'apps/old/src/a.ts',
+        'apps/older/src/b.ts',
+        'apps/shop/src/c.ts',
+        'package.json',
+      ],
+      ['apps/old'],
+    ),
+    ['apps/older/src/b.ts', 'apps/shop/src/c.ts', 'package.json'],
+  )
+})
+
+// A fake nx that answers --files with the apps those files sit in.
+function fakeNxByFiles(cwd) {
+  const nx = join(cwd, 'node_modules', '.bin', 'nx')
+  mkdirSync(dirname(nx), { recursive: true })
+  writeFileSync(
+    nx,
+    [
+      '#!/bin/sh',
+      'case "$4" in',
+      '  --files=*) printf "%s" "${4#--files=}" | tr "," "\\n" | sed -n "s#^apps/\\([^/]*\\)/.*#\\1#p" | sort -u ;;',
+      '  --base=*) printf "shop\\nblog\\n" ;;',
+      '  *) printf "shop\\nblog\\n" ;;',
+      'esac',
+      '',
+    ].join('\n'),
+    { mode: 0o755 },
+  )
+}
+
+test.serial(
+  'removing a project does not build the sites it never touched',
+  async (t) => {
+    const cwd = workspace()
+    commit(cwd, 'apps/old/project.json')
+    const first = commit(cwd, 'apps/shop/src/main.ts')
+    commit(cwd, 'apps/blog/src/main.ts')
+    const head = remove(cwd, 'apps/old')
+    fakeNxByFiles(cwd)
+    const range = { CACHED_COMMIT_REF: first, COMMIT_REF: head }
+
+    // On by default: nx sees only apps/blog, so shop skips and blog builds.
+    t.true(await runPlugin(cwd, { ...range, PROJECT_NAME: 'shop' }))
+    t.false(await runPlugin(cwd, { ...range, PROJECT_NAME: 'blog' }))
+    // Turned off, nx diffs the whole range and marks every project.
+    t.false(
+      await runPlugin(
+        cwd,
+        { ...range, PROJECT_NAME: 'shop' },
+        {},
+        { ignoreDeletedProjects: false },
+      ),
+    )
+  },
+)
+
+test.serial(
+  'a change that removes no project keeps the base and head diff',
+  async (t) => {
+    const cwd = workspace()
+    const first = commit(cwd, 'apps/shop/src/main.ts')
+    const head = commit(cwd, 'apps/blog/src/main.ts')
+    fakeNxByFiles(cwd)
+
+    // The --base answer lists shop; a --files answer would not.
+    t.false(
+      await runPlugin(cwd, {
+        CACHED_COMMIT_REF: first,
+        COMMIT_REF: head,
+        PROJECT_NAME: 'shop',
       }),
     )
   },

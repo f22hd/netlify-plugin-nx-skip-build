@@ -63,6 +63,12 @@ It fails open:
 A skipped deploy that should have shipped is worse than an unneeded build. Set
 `NX_FORCE_DEPLOYMENT=true` to force one build.
 
+When the change removes a project (its `project.json` is deleted and its
+directory is gone), that project's files are left out of the affected check: the
+plugin runs `nx show projects --affected --files=<the other changed files>`
+instead, so removing one app does not rebuild every site. Turn this off with
+`ignoreDeletedProjects = false` in `[plugins.inputs]`.
+
 ### Optional: skip even earlier with the `ignore` command
 
 Build plugins run after the dependency install. To skip before it, also add the

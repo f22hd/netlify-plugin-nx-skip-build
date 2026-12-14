@@ -125,10 +125,64 @@ function runNx(args, cwd) {
     env: Object.assign({}, process.env, { NX_DAEMON: 'false' }),
     stdio: ['ignore', 'pipe', 'pipe'],
   })
-  return output
+  return parseProjectList(output)
+}
+
+// nx prints one project per line, but a JSON array when asked for --json or
+// when it detects it is run by an AI agent (nx 22). Accept both.
+function parseProjectList(output) {
+  const text = output.trim()
+  if (text.startsWith('[')) {
+    try {
+      const list = JSON.parse(text)
+      if (Array.isArray(list)) return list.map(String)
+    } catch (error) {
+      // Not JSON after all: fall through to one project per line.
+    }
+  }
+  return text
     .split('\n')
     .map((line) => line.trim())
     .filter(Boolean)
+}
+
+// The directories of the projects removed between base and head: the folders
+// of the project.json files the diff deletes, when the folder itself is gone at
+// head too. nx owns no project for their files, so it would mark every project
+// as affected.
+function removedProjectRoots(base, head, cwd) {
+  const output = execFileSync(
+    'git',
+    ['diff', '--name-only', '--no-renames', '--diff-filter=D', base, head],
+    { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+  )
+  const exists = dirExistsAt(head, cwd)
+  return output
+    .split('\n')
+    .filter((file) => file.endsWith('/project.json'))
+    .map((file) => file.slice(0, -'/project.json'.length))
+    .filter((dir) => !exists(dir))
+}
+
+// The changed files outside the removed project roots.
+function withoutRemovedProjects(files, roots) {
+  return files.filter(
+    (file) => !roots.some((root) => file.startsWith(`${root}/`)),
+  )
+}
+
+function dirExistsAt(head, cwd) {
+  return (dir) => {
+    try {
+      execFileSync('git', ['cat-file', '-e', `${head}:${dir}`], {
+        cwd,
+        stdio: ['ignore', 'ignore', 'ignore'],
+      })
+      return true
+    } catch (error) {
+      return false
+    }
+  }
 }
 
 // True when two commits hold exactly the same files. A new commit whose base
@@ -209,6 +263,17 @@ function nxAffectedProjects(base, head, cwd) {
   )
 }
 
+// The projects nx reports as affected by exactly these files.
+function nxAffectedByFiles(files, cwd) {
+  if (files.length === 0) return []
+  // One argv string: past Linux's 128 KB per argument (MAX_ARG_STRLEN) this
+  // throws E2BIG, and the caller fails open and builds.
+  return runNx(
+    ['show', 'projects', '--affected', `--files=${files.join(',')}`],
+    cwd,
+  )
+}
+
 module.exports = {
   BUILD,
   SKIP,
@@ -222,4 +287,8 @@ module.exports = {
   publishedCommit,
   nxProjects,
   nxAffectedProjects,
+  nxAffectedByFiles,
+  parseProjectList,
+  removedProjectRoots,
+  withoutRemovedProjects,
 }
