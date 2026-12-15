@@ -4,7 +4,8 @@ const {
   resolveProjectName,
   decideFromNx,
   sameContent,
-  publishedCommit,
+  publishedDeploy,
+  envChangedSince,
   nxProjects,
   nxAffectedProjects,
   nxAffectedByFiles,
@@ -46,7 +47,8 @@ module.exports = {
 
     // On production builds compare against the deploy the site serves now;
     // elsewhere, or when the API cannot be read, against CACHED_COMMIT_REF.
-    const published = await publishedCommit(process.env, constants)
+    const deploy = await publishedDeploy(process.env, constants)
+    const published = deploy && deploy.commit
     const env = published
       ? Object.assign({}, process.env, { CACHED_COMMIT_REF: published })
       : process.env
@@ -59,6 +61,24 @@ module.exports = {
     if (range.decision) {
       console.log(`nx-skip-build: building ${projectName}, ${range.reason}`)
       return
+    }
+
+    // A variable changed in the Netlify UI is not in the git diff, so the
+    // redeploy that ships it would otherwise be cancelled.
+    if (deploy) {
+      const changed = await envChangedSince(deploy, constants)
+      if (changed === null) {
+        console.log(
+          'nx-skip-build: could not read the environment variables, deciding from git alone',
+        )
+      } else if (changed.length > 0) {
+        console.log(
+          `nx-skip-build: building ${projectName}, environment variables changed since the published deploy: ${changed.join(
+            ', ',
+          )}`,
+        )
+        return
+      }
     }
 
     let known

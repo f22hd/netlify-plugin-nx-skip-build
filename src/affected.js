@@ -228,25 +228,68 @@ function getJson(url, token, timeoutMs) {
   })
 }
 
-// The commit of the deploy the site is serving now. On a production build it
-// is the right base: CACHED_COMMIT_REF only tracks the last build that saved a
-// cache, and a cancelled build saves none, so after a few skipped builds it
-// stops pointing at what is live. Resolves null when it cannot be read; the
-// caller then falls back to CACHED_COMMIT_REF.
-async function publishedCommit(env, constants, timeoutMs = 10000) {
+function apiOrigin(constants) {
+  const host = constants.NETLIFY_API_HOST || 'api.netlify.com'
+  return /^https?:\/\//.test(host) ? host : `https://${host}`
+}
+
+// The deploy the site is serving now. On a production build its commit is the
+// right base: CACHED_COMMIT_REF only tracks the last build that saved a cache,
+// and a cancelled build saves none, so after a few skipped builds it stops
+// pointing at what is live. Resolves null when it cannot be read; the caller
+// then falls back to CACHED_COMMIT_REF.
+async function publishedDeploy(env, constants, timeoutMs = 10000) {
   const siteId = constants.SITE_ID || env.SITE_ID
   const token = constants.NETLIFY_API_TOKEN
   if (env.CONTEXT !== 'production' || !siteId || !token) return null
-  const host = constants.NETLIFY_API_HOST || 'api.netlify.com'
-  const origin = /^https?:\/\//.test(host) ? host : `https://${host}`
   try {
     const site = await getJson(
-      `${origin}/api/v1/sites/${siteId}`,
+      `${apiOrigin(constants)}/api/v1/sites/${siteId}`,
       token,
       timeoutMs,
     )
     const deploy = site && site.published_deploy
-    return (deploy && deploy.commit_ref) || null
+    if (!deploy || !deploy.commit_ref) return null
+    return {
+      siteId,
+      accountId: site.account_id,
+      commit: deploy.commit_ref,
+      createdAt: deploy.created_at,
+    }
+  } catch (error) {
+    return null
+  }
+}
+
+async function publishedCommit(env, constants, timeoutMs) {
+  const deploy = await publishedDeploy(env, constants, timeoutMs)
+  return deploy ? deploy.commit : null
+}
+
+// The production build variables changed after the live deploy was created.
+// git shows no such change, so without this a redeploy to ship a new value is
+// cancelled whenever the live deploy is older than the branch head (the
+// commits since then did not touch this project). Resolves null when the
+// variables cannot be read; the caller then decides from git alone.
+async function envChangedSince(deploy, constants, timeoutMs = 10000) {
+  const since = Date.parse(deploy.createdAt)
+  const token = constants.NETLIFY_API_TOKEN
+  if (!deploy.accountId || Number.isNaN(since) || !token) return null
+  const query = `site_id=${encodeURIComponent(
+    deploy.siteId,
+  )}&context_name=production&scope=builds`
+  try {
+    const vars = await getJson(
+      `${apiOrigin(constants)}/api/v1/accounts/${encodeURIComponent(
+        deploy.accountId,
+      )}/env?${query}`,
+      token,
+      timeoutMs,
+    )
+    if (!Array.isArray(vars)) return null
+    return vars
+      .filter((item) => Date.parse(item.updated_at) > since)
+      .map((item) => item.key)
   } catch (error) {
     return null
   }
@@ -284,7 +327,9 @@ module.exports = {
   resolveProjectName,
   decideFromNx,
   sameContent,
+  publishedDeploy,
   publishedCommit,
+  envChangedSince,
   nxProjects,
   nxAffectedProjects,
   nxAffectedByFiles,
