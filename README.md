@@ -57,6 +57,15 @@ second parent of a merge commit: the merged branch's tip, which has the same
 files as the merge. nx then reports nothing affected, and the site would cancel
 every release from then on.
 
+A changed environment variable is not in the git diff. Say production serves
+commit A, commits B and C did not touch the app and were skipped, and you then
+change a variable in the Netlify UI and trigger a deploy: nx sees nothing
+affected between A and C. So on production builds the plugin also reads the
+site's build variables from the Netlify API and builds when any of them was
+updated after the published deploy was created. If the variables cannot be read,
+the log says so and git alone decides. Deploy previews and branch deploys are
+not checked.
+
 It fails open:
 
 - If a commit is missing or `git`/`nx` errors, the site builds.
@@ -90,7 +99,9 @@ Netlify passes the ignore step neither the package nor the publish directory
 so this step **requires `PROJECT_NAME` on each site**; without it the step just
 lets the build continue and the plugin decides. It skips only when every changed
 file is inside **another app's** directory (`apps/<other-app>/`), and assumes no
-app imports another app, which nx enforces by default.
+app imports another app, which nx enforces by default. It cannot see changed
+environment variables either: if it skips a redeploy you triggered for a new
+variable value, set `NX_FORCE_DEPLOYMENT=true`, deploy, then remove it.
 
 ## Environment variables
 

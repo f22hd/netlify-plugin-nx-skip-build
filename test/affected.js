@@ -15,6 +15,7 @@ const {
   decideFromNx,
   sameContent,
   publishedCommit,
+  envChangedSince,
   parseProjectList,
   removedProjectRoots,
   withoutRemovedProjects,
@@ -381,6 +382,100 @@ test.serial(
         COMMIT_REF: other,
       }),
     )
+  },
+)
+
+// A fake Netlify API: the site, and its account's environment variables.
+async function netlifyApi(t, { live, vars, envStatus = 200 }) {
+  const requests = []
+  const server = http.createServer((request, response) => {
+    requests.push(request.url)
+    t.is(request.headers.authorization, 'Bearer token')
+    if (request.url === '/api/v1/sites/site') {
+      response.writeHead(200)
+      response.end(
+        JSON.stringify({
+          account_id: 'acct',
+          published_deploy: {
+            commit_ref: live,
+            created_at: '2026-12-01T10:00:00.000Z',
+          },
+        }),
+      )
+      return
+    }
+    response.writeHead(envStatus)
+    response.end(JSON.stringify(vars))
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  t.teardown(() => server.close())
+  return {
+    requests,
+    constants: {
+      SITE_ID: 'site',
+      NETLIFY_API_TOKEN: 'token',
+      NETLIFY_API_HOST: `http://127.0.0.1:${server.address().port}`,
+    },
+  }
+}
+
+const OLD_VAR = { key: 'API_URL', updated_at: '2026-11-30T09:00:00.000Z' }
+const NEW_VAR = { key: 'FEATURE_FLAG', updated_at: '2026-12-02T09:00:00.000Z' }
+
+test('envChangedSince lists the variables updated after the deploy', async (t) => {
+  const { constants, requests } = await netlifyApi(t, {
+    vars: [OLD_VAR, NEW_VAR],
+  })
+  const deploy = {
+    siteId: 'site',
+    accountId: 'acct',
+    createdAt: '2026-12-01T10:00:00.000Z',
+  }
+  t.deepEqual(await envChangedSince(deploy, constants), ['FEATURE_FLAG'])
+  t.is(
+    requests[0],
+    '/api/v1/accounts/acct/env?site_id=site&context_name=production&scope=builds',
+  )
+  t.is(
+    await envChangedSince({ ...deploy, accountId: undefined }, constants),
+    null,
+  )
+})
+
+test('envChangedSince resolves null when the API fails', async (t) => {
+  const { constants } = await netlifyApi(t, { vars: {}, envStatus: 403 })
+  t.is(
+    await envChangedSince(
+      { siteId: 'site', accountId: 'acct', createdAt: '2026-12-01T10:00:00Z' },
+      constants,
+    ),
+    null,
+  )
+})
+
+test.serial(
+  'plugin builds an unaffected project when a variable changed since the live deploy',
+  async (t) => {
+    const cwd = workspace()
+    const live = commit(cwd, 'apps/shop/src/main.ts')
+    commit(cwd, 'apps/blog/src/main.ts')
+    const head = commit(cwd, 'apps/blog/src/other.ts')
+    fakeNx(cwd)
+    const env = {
+      PROJECT_NAME: 'shop',
+      CONTEXT: 'production',
+      COMMIT_REF: head,
+    }
+
+    const changed = await netlifyApi(t, { live, vars: [OLD_VAR, NEW_VAR] })
+    t.false(await runPlugin(cwd, env, changed.constants))
+
+    const unchanged = await netlifyApi(t, { live, vars: [OLD_VAR] })
+    t.true(await runPlugin(cwd, env, unchanged.constants))
+
+    // Variables that cannot be read leave the decision to git.
+    const failing = await netlifyApi(t, { live, vars: {}, envStatus: 403 })
+    t.true(await runPlugin(cwd, env, failing.constants))
   },
 )
 
